@@ -35,6 +35,9 @@
 #include <sys/ipc.h>
 #include <sys/shm.h>
 
+#include <CLI/CLI.hpp>
+#include "generated/version.h"
+
 // ─── RAII wrappers for libgpiod C resources ─────────────────────────────────
 
 struct GpiodChipDel {
@@ -70,7 +73,7 @@ using EventBufPtr = std::unique_ptr<gpiod_edge_event_buffer, GpiodEventBufDel>;
 
 // ─── Configuration ──────────────────────────────────────────────────────────
 
-static auto GPIO_CHIP = "/dev/gpiochip0";
+static std::string GPIO_CHIP = "/dev/gpiochip0";
 static unsigned GPIO_LINE = 17;
 static bool g_active_low = false;
 
@@ -366,7 +369,7 @@ public:
 
     ~ShmWriter() {
         if (shm_) {
-            shmdt(shm_);
+            shmdt(const_cast<NtpShmTime *>(shm_));
             shm_ = nullptr;
         }
     }
@@ -394,12 +397,13 @@ public:
                     spdlog::info("SHM permissions fixed to 0644");
             }
         }
-        shm_ = static_cast<NtpShmTime *>(shmat(shmid, nullptr, 0));
-        if (shm_ == reinterpret_cast<void *>(-1)) {
+        void *ptr = shmat(shmid, nullptr, 0);
+        if (ptr == reinterpret_cast<void *>(-1)) {
             spdlog::error("shmat failed: {}", strerror(errno));
             shm_ = nullptr;
             return false;
         }
+        shm_ = static_cast<volatile NtpShmTime *>(ptr);
         spdlog::info("SHM opened: key=0x{:08x} perms=0644", SHM_KEY);
         return true;
     }
@@ -434,7 +438,7 @@ public:
     }
 
 private:
-    NtpShmTime *shm_ = nullptr;
+    volatile NtpShmTime *shm_ = nullptr;
     int count_ = 0;
 };
 
@@ -447,7 +451,7 @@ public:
     int run() {
         const unsigned offset = GPIO_LINE;
 
-        const ChipPtr chip(gpiod_chip_open(GPIO_CHIP));
+        const ChipPtr chip(gpiod_chip_open(GPIO_CHIP.c_str()));
         if (!chip) {
             spdlog::error("Cannot open {}: {}", GPIO_CHIP, strerror(errno));
             return 1;
@@ -564,7 +568,7 @@ public:
 private:
     void reset_state() {
         bits_.clear();
-        fall_ns_ = -1;
+        pulse_start_ns_ = -1;
         last_rise_ns_ = -1;
         consecutive_ok_ = 0;
         last_bootstrap_utc_.reset();
@@ -579,17 +583,17 @@ private:
                 bits_.clear();
             }
         }
-        fall_ns_ = ts_ns;
+        pulse_start_ns_ = ts_ns;
     }
 
     void handle_pulse_end(const int64_t ts_ns) {
-        if (fall_ns_ < 0) {
+        if (pulse_start_ns_ < 0) {
             last_rise_ns_ = ts_ns;
             return;
         }
 
-        const int64_t width_ns = ts_ns - fall_ns_;
-        fall_ns_ = -1;
+        const int64_t width_ns = ts_ns - pulse_start_ns_;
+        pulse_start_ns_ = -1;
 
         if (width_ns < PULSE_MIN_NS) {
             spdlog::debug("  noise    ({} ms) — ignored (< {} ms threshold)", width_ns / 1'000'000,
@@ -599,11 +603,15 @@ private:
             last_rise_ns_ = ts_ns;
             if (bits_.size() < MAX_BITS)
                 bits_.push_back(0);
+            else
+                spdlog::warn("  bit buffer full ({} bits) — bit 0 dropped", MAX_BITS);
             spdlog::debug("  bit 0    ({} ms)  [total: {}]", width_ns / 1'000'000, bits_.size());
         } else if (width_ns <= PULSE_BIT1_MAX_NS) {
             last_rise_ns_ = ts_ns;
             if (bits_.size() < MAX_BITS)
                 bits_.push_back(1);
+            else
+                spdlog::warn("  bit buffer full ({} bits) — bit 1 dropped", MAX_BITS);
             spdlog::debug("  bit 1    ({} ms)  [total: {}]", width_ns / 1'000'000, bits_.size());
         } else {
             last_rise_ns_ = ts_ns;
@@ -676,7 +684,7 @@ private:
 
     ShmWriter &shm_;
     std::vector<int> bits_;
-    int64_t fall_ns_ = -1;
+    int64_t pulse_start_ns_ = -1;  // timestamp of current pulse's leading edge
     int64_t last_rise_ns_ = -1;
     int consecutive_ok_ = 0;
     bool system_set_ = false;
@@ -685,43 +693,28 @@ private:
 
 // ─── Main ───────────────────────────────────────────────────────────────────
 
-static void print_usage(const char *prog) {
-    std::fprintf(stderr,
-                 "Usage: %s [options]\n"
-                 "  --debug, -d        Show every pulse and bit\n"
-                 "  --log <path>       Write rotating log to file\n"
-                 "  --chip <path>      GPIO chip (default: /dev/gpiochip0)\n"
-                 "  --line <n>         GPIO line (default: 17)\n"
-                 "  --active-low       Pulse = LOW (most modules)\n"
-                 "  --active-high      Pulse = HIGH (this RC8000, default)\n"
-                 "  --help, -h         Show this help\n",
-                 prog);
-}
-
 int main(const int argc, char *argv[]) {
-    bool debug = false;
-    const char *log_path = nullptr;
+    CLI::App app{"DCF77 decoder — NTP reference clock via RC8000 GPIO module"};
+    app.set_version_flag("--version,-v",
+        std::string(TIMESERVER_NAME) + " dcf77_decoder  v" + TIMESERVER_VERSION_FULL + "\n" +
+        TIMESERVER_DESCRIPTION + "\n\n" +
+        "Built:  " + TIMESERVER_BUILD_DATE + "\n" +
+        (false ? std::string("Author: ") + TIMESERVER_AUTHOR + "\n" : ""));
 
-    for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--debug") == 0 || std::strcmp(argv[i], "-d") == 0) {
-            debug = true;
-        } else if (std::strcmp(argv[i], "--active-low") == 0) {
-            g_active_low = true;
-        } else if (std::strcmp(argv[i], "--active-high") == 0) {
-            g_active_low = false;
-        } else if (std::strcmp(argv[i], "--chip") == 0 && i + 1 < argc) {
-            GPIO_CHIP = argv[++i];
-        } else if (std::strcmp(argv[i], "--line") == 0 && i + 1 < argc) {
-            GPIO_LINE = static_cast<unsigned>(std::strtol(argv[++i], nullptr, 10));
-        } else if (std::strcmp(argv[i], "--log") == 0 && i + 1 < argc) {
-            log_path = argv[++i];
-        } else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
-            print_usage(argv[0]);
-            return 0;
-        }
-    }
+    bool        debug = false;
+    std::string log_path;
+    // --active-low / --active-high are mutually exclusive flags;
+    // !--active-high means that flag sets the variable to false.
+    app.add_flag("--active-low,!--active-high", g_active_low,
+                 "Signal polarity: --active-low (most modules) | --active-high (RC8000, default)");
+    app.add_flag  ("--debug,-d",    debug,     "Show every pulse and bit in the log");
+    app.add_option("--log,-l",      log_path,  "Append rotating log to file (5 MB × 3)");
+    app.add_option("--chip",        GPIO_CHIP, "GPIO chip device")->default_val("/dev/gpiochip0");
+    app.add_option("--line",        GPIO_LINE, "GPIO line number") ->default_val(17u);
 
-    if (!init_logging(log_path, debug))
+    CLI11_PARSE(app, argc, argv);
+
+    if (!init_logging(log_path.empty() ? nullptr : log_path.c_str(), debug))
         return 1;
 
     install_signal_handlers();

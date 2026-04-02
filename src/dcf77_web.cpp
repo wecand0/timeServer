@@ -28,8 +28,10 @@
 #include <unistd.h>
 #include <vector>
 
-#include "httplib.h"
+#include <CLI/CLI.hpp>
 
+#include "generated/version.h"
+#include "httplib.h"
 #include "spdlog/sinks/stdout_color_sinks.h"
 #include "spdlog/spdlog.h"
 
@@ -89,8 +91,7 @@ static std::string exec_command(const char *cmd) {
     close(pipedes[1]);
     const int out_fd = pipedes[0];
 
-    const int flags = fcntl(out_fd, F_GETFL, 0);
-    if (flags >= 0)
+    if (const int flags = fcntl(out_fd, F_GETFL, 0); flags >= 0)
         fcntl(out_fd, F_SETFL, flags | O_NONBLOCK);
 
     bool child_exited = false;
@@ -177,7 +178,13 @@ static std::string json_escape(const std::string &s) {
             out += "\\t";
             break;
         default:
-            out += c;
+            if (static_cast<unsigned char>(c) < 0x20) {
+                char buf[7];
+                std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned char>(c));
+                out += buf;
+            } else {
+                out += c;
+            }
         }
     }
     return out;
@@ -463,6 +470,17 @@ static std::string get_full_status() {
         g_cache_refresh_in_progress = true;
     }
 
+    // Ensure g_cache_refresh_in_progress is always cleared, even on exception.
+    // Without this, a throw would permanently block all threads waiting in the cv.
+    struct RefreshGuard {
+        ~RefreshGuard() {
+            std::lock_guard lock(g_cache_mutex);
+            g_cache_refresh_in_progress = false;
+            // notify_all inside the lock: condition is already updated before waiters re-check
+            g_cache_cv.notify_all();
+        }
+    } guard;
+
     std::string json = "{";
     json += "\"sources\":" + parse_sources() + ",";
     json += "\"tracking\":" + parse_tracking() + ",";
@@ -474,9 +492,8 @@ static std::string get_full_status() {
         std::lock_guard lock(g_cache_mutex);
         g_cached_status = json;
         g_cache_time = std::chrono::steady_clock::now();
-        g_cache_refresh_in_progress = false;
+        // g_cache_refresh_in_progress and notify_all handled by RefreshGuard
     }
-    g_cache_cv.notify_all();
     return json;
 }
 
@@ -494,29 +511,20 @@ static bool is_shell_safe(const std::string &s) {
 
 // ─── Main ───────────────────────────────────────────────────────────────────
 
-static void print_usage(const char *prog) {
-    std::fprintf(stderr,
-                 "Usage: %s [options]\n"
-                 "  --port <n>       Listen port (default: 8080)\n"
-                 "  --bind <addr>    Bind address (default: 0.0.0.0)\n"
-                 "  --help, -h       Show this help\n",
-                 prog);
-}
-
 int main(const int argc, char *argv[]) {
-    int port = DEFAULT_PORT;
-    const char *bind_addr = DEFAULT_BIND;
+    CLI::App app{"DCF77 NTP web monitor — chrony status dashboard"};
+    app.set_version_flag("--version,-v",
+        std::string(TIMESERVER_NAME) + " dcf77_web  v" + TIMESERVER_VERSION_FULL + "\n" +
+        TIMESERVER_DESCRIPTION + "\n\n" +
+        "Built:  " + TIMESERVER_BUILD_DATE + "\n" +
+        (false ? std::string("Author: ") + TIMESERVER_AUTHOR + "\n" : ""));
 
-    for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
-            port = static_cast<int>(std::strtol(argv[++i], nullptr, 10));
-        } else if (std::strcmp(argv[i], "--bind") == 0 && i + 1 < argc) {
-            bind_addr = argv[++i];
-        } else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
-            print_usage(argv[0]);
-            return 0;
-        }
-    }
+    int         port      = DEFAULT_PORT;
+    std::string bind_addr = DEFAULT_BIND;
+    app.add_option("--port,-p", port,      "Listen port")   ->default_val(DEFAULT_PORT);
+    app.add_option("--bind,-b", bind_addr, "Bind address")  ->default_val(DEFAULT_BIND);
+
+    CLI11_PARSE(app, argc, argv);
 
     // Simple console logger
     const auto console = spdlog::stdout_color_mt("web");
@@ -556,6 +564,13 @@ int main(const int argc, char *argv[]) {
     });
 
     svr.Post("/api/prefer", [](const httplib::Request &req, httplib::Response &res) {
+        // Restrict to localhost — this endpoint issues chronyc commands on the host
+        if (req.remote_addr != "127.0.0.1" && req.remote_addr != "::1") {
+            res.status = 403;
+            res.set_content(R"({"error":"forbidden"})", "application/json");
+            return;
+        }
+
         // Extract source name from JSON body {"source":"DCF7"}
         std::string source;
         if (const auto pos = req.body.find("\"source\""); pos != std::string::npos) {
