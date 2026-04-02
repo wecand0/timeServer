@@ -1,0 +1,15 @@
+# /etc/default/gpsd — managed by Ansible
+
+START_DAEMON="true"
+
+# Устройства: UART для NMEA от NEO-M8T
+DEVICES="{{ gps_uart_device }}"
+
+# ВАЖНО: указываем ОБЕ переменные
+# gpsd 3.22 и старше читают GPSD_OPTIONS, gpsd 3.25+ читает OPTIONS
+# Без -n gpsd ждёт первого клиента прежде чем начать фиксировать время
+GPSD_OPTIONS="-n -s {{ gps_baud_rate }}"
+OPTIONS="-n -s {{ gps_baud_rate }}"
+
+# Не подключать USB GPS автоматически (у нас UART, не USB)
+USBAUTO="false"

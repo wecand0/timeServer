@@ -1,0 +1,50 @@
+[Unit]
+Description=DCF77 Time Decoder (RC8000 on GPIO{{ dcf77_gpio_line }}, C++)
+Wants=chrony.service
+After=chrony.service
+
+[Service]
+Type=simple
+{% if dcf77_active_level == 'low' %}
+ExecStart=/usr/local/bin/dcf77_decoder \
+    --log {{ dcf77_log_file }} \
+    --chip {{ dcf77_gpio_chip }} \
+    --line {{ dcf77_gpio_line }} \
+    --active-low
+{% else %}
+ExecStart=/usr/local/bin/dcf77_decoder \
+    --log {{ dcf77_log_file }} \
+    --chip {{ dcf77_gpio_chip }} \
+    --line {{ dcf77_gpio_line }}
+{% endif %}
+Restart=always
+RestartSec=5
+User=root
+Group=root
+UMask=0022
+
+# systemd создаёт /var/log/dcf77 автоматически (нужен systemd >= 235)
+LogsDirectory=dcf77
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dcf77
+
+# Минимальные capabilities: clock_settime + NTP SHM
+CapabilityBoundingSet=CAP_SYS_TIME CAP_IPC_OWNER
+AmbientCapabilities=CAP_SYS_TIME CAP_IPC_OWNER
+NoNewPrivileges=true
+
+# Sandbox — процесс не трогает ничего лишнего
+ProtectSystem=strict
+ReadWritePaths=/var/log/dcf77 /dev/shm
+ProtectHome=true
+PrivateTmp=true
+MemoryDenyWriteExecute=true
+
+# Защита от runaway
+LimitNOFILE=64
+LimitNPROC=16
+
+[Install]
+WantedBy=multi-user.target

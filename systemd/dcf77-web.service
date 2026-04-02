@@ -1,0 +1,23 @@
+[Unit]
+Description=DCF77 NTP Web Monitor
+After=dcf77.service chrony.service
+Wants=dcf77.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/dcf77_web --port 8080 --bind 0.0.0.0
+Restart=always
+RestartSec=5
+User=root
+Group=root
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dcf77-web
+
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

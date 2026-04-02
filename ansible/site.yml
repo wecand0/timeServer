@@ -1,0 +1,33 @@
+---
+# Stratum 1 NTP Server — full deployment playbook
+# Порядок plays важен: chrony должен стартовать до gpsd (он создаёт SOCK файлы)
+
+- name: "1/5 — Common: packages & base system"
+  hosts: rpi
+  become: true
+  roles:
+    - common
+
+- name: "2/5 — Chrony: autonomous NTP config (PPS + DCF77)"
+  hosts: rpi
+  become: true
+  roles:
+    - chrony
+
+- name: "3/5 — GPS: UART, PPS overlay, gpsd"
+  hosts: rpi
+  become: true
+  roles:
+    - gps
+
+- name: "4/5 — Build: sync sources and compile on RPi"
+  hosts: rpi
+  become: false   # большинство задач — без root; become: true проставлен только там где нужно
+  roles:
+    - build
+
+- name: "5/5 — DCF77: install binaries and systemd services"
+  hosts: rpi
+  become: true
+  roles:
+    - dcf77

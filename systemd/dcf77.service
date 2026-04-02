@@ -1,0 +1,40 @@
+[Unit]
+Description=DCF77 Time Decoder (RC8000 on GPIO17, C++)
+Documentation=file:///home/user/CLionProjects/pi/DCF77_SETUP.md
+Wants=chrony.service
+After=chrony.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/dcf77_decoder --log /var/log/dcf77/dcf77.log
+Restart=always
+RestartSec=5
+User=root
+Group=root
+UMask=0022
+
+# Let systemd create /var/log/dcf77 with correct ownership.
+LogsDirectory=dcf77
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dcf77
+
+# Limit capabilities to what is needed for clock_settime + SHM.
+CapabilityBoundingSet=CAP_SYS_TIME CAP_IPC_OWNER
+AmbientCapabilities=CAP_SYS_TIME CAP_IPC_OWNER
+NoNewPrivileges=true
+
+# Sandboxing — restrict what the process can touch.
+ProtectSystem=strict
+ReadWritePaths=/var/log/dcf77 /dev/shm
+ProtectHome=true
+PrivateTmp=true
+MemoryDenyWriteExecute=true
+
+# Resource limits — prevent runaway.
+LimitNOFILE=64
+LimitNPROC=16
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,242 @@
+<script>
+const API = '';
+let lastData = null;
+
+// ─── i18n ─────────────────────────────────────────────────────────────────
+const I18N = {
+  ru: {
+    title: 'Монитор синхронизации времени',
+    sources: 'Источники времени',
+    sourcestats: 'Статистика источников',
+    tracking: 'Системные часы (трекинг)',
+    decoder: 'Декодер DCF77',
+    signal_quality: 'Качество сигнала (1ч):',
+    prefer_dcf77: 'Предпочесть DCF77',
+    prefer_gps: 'Предпочесть GPS',
+    prefer_pps: 'Предпочесть PPS',
+    prefer_auto: 'Авто (без предпочтения)',
+    th_name: 'Имя', th_poll: 'Опрос', th_reach: 'Доступ',
+    th_last_rx: 'Посл.', th_offset: 'Смещение', th_span: 'Период', th_stddev: 'Ст. откл.',
+    no_data: 'Нет данных',
+    connected: 'подключено',
+    disconnected: 'отключено',
+    updated: 'Обновлено',
+    failed: 'Ошибка',
+    // tracking labels
+    reference: 'Источник',
+    system_time: 'Системное время',
+    last_offset: 'Последнее смещение',
+    rms_offset: 'RMS смещение',
+    frequency: 'Частота',
+    skew: 'Дрейф',
+    root_delay: 'Корневая задержка',
+    root_dispersion: 'Корневой разброс',
+    update_interval: 'Интервал обновления',
+    leap: 'Високосная секунда',
+    // decoder labels
+    service: 'Сервис',
+    running_since: 'Работает с',
+    last_ok_frame: 'Последний OK кадр',
+    ok_frames_1h: 'OK кадров (1ч)',
+    total_frames_1h: 'Всего кадров (1ч)',
+    frames: 'кадров',
+    badge_active: 'АКТИВЕН',
+    stratum: 'стратум',
+    sec_suffix: 'с',
+  },
+  en: {
+    title: 'Time Synchronization Monitor',
+    sources: 'Time Sources',
+    sourcestats: 'Source Statistics',
+    tracking: 'System Clock (tracking)',
+    decoder: 'DCF77 Decoder',
+    signal_quality: 'Signal quality (1h):',
+    prefer_dcf77: 'Prefer DCF77',
+    prefer_gps: 'Prefer GPS',
+    prefer_pps: 'Prefer PPS',
+    prefer_auto: 'Auto (no prefer)',
+    th_name: 'Name', th_poll: 'Poll', th_reach: 'Reach',
+    th_last_rx: 'Last Rx', th_offset: 'Offset', th_span: 'Span', th_stddev: 'Std Dev',
+    no_data: 'No data',
+    connected: 'connected',
+    disconnected: 'disconnected',
+    updated: 'Updated',
+    failed: 'Failed',
+    reference: 'Reference',
+    system_time: 'System time',
+    last_offset: 'Last offset',
+    rms_offset: 'RMS offset',
+    frequency: 'Frequency',
+    skew: 'Skew',
+    root_delay: 'Root delay',
+    root_dispersion: 'Root dispersion',
+    update_interval: 'Update interval',
+    leap: 'Leap',
+    service: 'Service',
+    running_since: 'Running since',
+    last_ok_frame: 'Last OK frame',
+    ok_frames_1h: 'OK frames (1h)',
+    total_frames_1h: 'Total frames (1h)',
+    frames: 'frames',
+    badge_active: 'ACTIVE',
+    stratum: 'stratum',
+    sec_suffix: 's',
+  }
+};
+
+let lang = localStorage.getItem('dcf77_lang') || 'ru';
+
+function t(key) { return (I18N[lang] && I18N[lang][key]) || key; }
+
+function setLang(l) {
+  lang = l;
+  localStorage.setItem('dcf77_lang', l);
+  document.documentElement.lang = l;
+  document.getElementById('btn-ru').className = l === 'ru' ? 'active' : '';
+  document.getElementById('btn-en').className = l === 'en' ? 'active' : '';
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    el.textContent = t(el.dataset.i18n);
+  });
+  if (lastData) renderAll(lastData);
+}
+
+// ─── Formatters ───────────────────────────────────────────────────────────
+function fmt_offset(s) {
+  const v = parseFloat(s);
+  if (isNaN(v)) return s;
+  if (Math.abs(v) < 1e-6) return (v * 1e9).toFixed(1) + ' ns';
+  if (Math.abs(v) < 1e-3) return (v * 1e6).toFixed(1) + ' \u00b5s';
+  if (Math.abs(v) < 1) return (v * 1e3).toFixed(2) + ' ms';
+  return v.toFixed(3) + ' s';
+}
+
+function fmt_ppm(s) {
+  const v = parseFloat(s);
+  if (isNaN(v)) return s;
+  return v.toFixed(3) + ' ppm';
+}
+
+function fmt_reach(s) {
+  // chrony reports reach as octal bitmask (e.g. 377 means 8/8 successful polls)
+  const v = parseInt(s, 8);
+  if (isNaN(v)) return s;
+  const bits = v.toString(2).padStart(8, '0');
+  const ok = (bits.match(/1/g) || []).length;
+  return bits + ' (' + ok + '/8)';
+}
+
+// ─── Renderers ────────────────────────────────────────────────────────────
+function renderSources(sources) {
+  const tbody = document.getElementById('sources-body');
+  tbody.innerHTML = sources.map(s => {
+    const cls = 'state-' + s.state;
+    return '<tr>' +
+      '<td class="' + cls + '">' + s.state_char + '</td>' +
+      '<td>' + s.name + '</td>' +
+      '<td>' + s.stratum + '</td>' +
+      '<td>' + s.poll + '</td>' +
+      '<td style="font-size:0.8em">' + fmt_reach(s.reach) + '</td>' +
+      '<td>' + s.last_rx + t('sec_suffix') + '</td>' +
+      '<td>' + fmt_offset(s.offset) + '</td>' +
+      '</tr>';
+  }).join('');
+}
+
+function renderStats(stats) {
+  const tbody = document.getElementById('stats-body');
+  tbody.innerHTML = stats.map(s =>
+    '<tr><td>' + s.name + '</td><td>' + s.samples + '</td><td>' + s.residuals +
+    '</td><td>' + s.span + t('sec_suffix') + '</td><td>' + fmt_offset(s.offset) +
+    '</td><td>' + fmt_offset(s.std_dev) + '</td></tr>'
+  ).join('');
+}
+
+function renderTracking(tr) {
+  if (!tr || !tr.ref_id) { document.getElementById('tracking-content').innerHTML = '<span class="error">' + t('no_data') + '</span>'; return; }
+  const items = [
+    [t('reference'), tr.ref_id + ' (' + t('stratum') + ' ' + tr.stratum + ')'],
+    [t('system_time'), fmt_offset(tr.system_time)],
+    [t('last_offset'), fmt_offset(tr.last_offset)],
+    [t('rms_offset'), fmt_offset(tr.rms_offset)],
+    [t('frequency'), fmt_ppm(tr.frequency)],
+    [t('skew'), fmt_ppm(tr.skew)],
+    [t('root_delay'), fmt_offset(tr.root_delay)],
+    [t('root_dispersion'), fmt_offset(tr.root_dispersion)],
+    [t('update_interval'), parseFloat(tr.update_interval).toFixed(1) + t('sec_suffix')],
+    [t('leap'), tr.leap_status],
+  ];
+  document.getElementById('tracking-content').innerHTML = items.map(([k,v]) =>
+    '<div class="kv"><span class="kv-label">' + k + '</span><span class="kv-value">' + v + '</span></div>'
+  ).join('');
+}
+
+function renderDecoder(d) {
+  if (!d) return;
+  const state = d.service_state;
+  const badge = state === 'active'
+    ? '<span class="badge badge-active">' + t('badge_active') + '</span>'
+    : '<span class="badge badge-inactive">' + state.toUpperCase() + '</span>';
+
+  const items = [
+    [t('service'), badge],
+    [t('running_since'), d.uptime_since || '\u2014'],
+    [t('last_ok_frame'), d.last_ok_frame || '\u2014'],
+    [t('ok_frames_1h'), d.ok_frames_1h],
+    [t('total_frames_1h'), d.total_frames_1h],
+  ];
+  document.getElementById('decoder-content').innerHTML = items.map(([k,v]) =>
+    '<div class="kv"><span class="kv-label">' + k + '</span><span class="kv-value">' + v + '</span></div>'
+  ).join('');
+
+  const ok = parseInt(d.ok_frames_1h) || 0;
+  const total = parseInt(d.total_frames_1h) || 0;
+  const pct = total > 0 ? Math.round(ok / total * 100) : 0;
+  const bar = document.getElementById('quality-bar');
+  bar.style.width = pct + '%';
+  bar.style.background = pct > 80 ? 'var(--green)' : pct > 50 ? 'var(--yellow)' : 'var(--red)';
+  document.getElementById('quality-text').textContent = ok + '/' + total + ' ' + t('frames') + ' (' + pct + '%)';
+}
+
+// ─── Data fetching ────────────────────────────────────────────────────────
+function renderAll(data) {
+  if (!data) return;
+  lastData = data;
+  renderSources(data.sources || []);
+  renderStats(data.sourcestats || []);
+  renderTracking(data.tracking);
+  renderDecoder(data.decoder);
+  document.getElementById('last-update').textContent = t('updated') + ': ' + new Date().toLocaleTimeString();
+  document.getElementById('connection-status').innerHTML = '<span style="color:var(--green)">\u25cf ' + t('connected') + '</span>';
+}
+
+async function fetchStatus() {
+  try {
+    const resp = await fetch(API + '/api/status');
+    if (!resp.ok) throw new Error(resp.status);
+    renderAll(await resp.json());
+  } catch (e) {
+    document.getElementById('connection-status').innerHTML = '<span class="error">\u25cf ' + t('disconnected') + '</span>';
+  }
+}
+
+async function preferSource(name) {
+  try {
+    await fetch(API + '/api/prefer', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({source: name})
+    });
+    setTimeout(fetchStatus, 500);
+  } catch(e) {
+    alert(t('failed') + ': ' + e.message);
+  }
+}
+
+// Init: apply saved language, render inline data
+setLang(lang);
+if (window.__INITIAL_DATA__) renderAll(window.__INITIAL_DATA__);
+else fetchStatus();
+setInterval(fetchStatus, 5000);
+</script>
+</body>
+</html>

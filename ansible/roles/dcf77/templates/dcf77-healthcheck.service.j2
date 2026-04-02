@@ -1,0 +1,10 @@
+[Unit]
+Description=DCF77 Health Check (signal silence detector)
+After=dcf77.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/dcf77-healthcheck.sh
+# Переменные можно переопределить, но дефолты в скрипте подходят для большинства случаев
+# Environment=MAX_SILENCE_MIN=20
+# Environment=LOG_FILE={{ dcf77_log_file }}

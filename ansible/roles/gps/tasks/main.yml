@@ -1,0 +1,108 @@
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Определяем путь к config.txt: Bookworm = /boot/firmware/config.txt,
+# Bullseye и старше = /boot/config.txt
+# ─────────────────────────────────────────────────────────────────────────────
+- name: Check if /boot/firmware/config.txt exists (Bookworm)
+  stat:
+    path: /boot/firmware/config.txt
+  register: firmware_config_stat
+
+- name: Set config.txt path
+  set_fact:
+    rpi_config_txt: "{{ '/boot/firmware/config.txt' if firmware_config_stat.stat.exists else '/boot/config.txt' }}"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# config.txt — UART и PPS overlay
+# ─────────────────────────────────────────────────────────────────────────────
+- name: Add UART and PPS overlays to {{ rpi_config_txt }}
+  blockinfile:
+    path: "{{ rpi_config_txt }}"
+    marker: "# {mark} ANSIBLE MANAGED — GPS/PPS"
+    block: |
+      # Включаем аппаратный UART PL011 на /dev/ttyAMA0, отключаем Bluetooth
+      # (Bluetooth занимает PL011, без этого GPS получает только miniUART /dev/ttyS0)
+      enable_uart=1
+      dtoverlay=disable-bt
+      # PPS от NEO-M8T на GPIO{{ pps_gpio_pin }}
+      # capture_clear обязателен — без него возможны ложные срабатывания PPS
+      dtoverlay=pps-gpio,gpiopin={{ pps_gpio_pin }},capture_clear
+    create: false
+  register: config_txt_result
+  notify: reboot required
+
+# ─────────────────────────────────────────────────────────────────────────────
+# /etc/default/gpsd
+# ─────────────────────────────────────────────────────────────────────────────
+- name: Configure /etc/default/gpsd
+  template:
+    src: gpsd.default.j2
+    dest: /etc/default/gpsd
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart gpsd
+
+# ─────────────────────────────────────────────────────────────────────────────
+# КРИТИЧНО: gpsd должен быть в группе _chrony
+# chrony создаёт SOCK файлы с правами srwxr-xr-x (owner=_chrony)
+# Без этой группы gpsd не может сделать sendto() → ошибка 107
+# ─────────────────────────────────────────────────────────────────────────────
+- name: Add gpsd user to _chrony group
+  user:
+    name: gpsd
+    groups: _chrony
+    append: true
+  notify: restart gpsd
+
+# ─────────────────────────────────────────────────────────────────────────────
+# КРИТИЧНО: gpsd должен стартовать ПОСЛЕ chrony
+# chrony создаёт SOCK файлы при запуске; если gpsd стартует раньше — connect() падает
+# ─────────────────────────────────────────────────────────────────────────────
+- name: Create systemd drop-in directory for gpsd
+  file:
+    path: /etc/systemd/system/gpsd.service.d
+    state: directory
+    mode: "0755"
+
+- name: Ensure gpsd starts after chrony
+  copy:
+    content: |
+      [Unit]
+      After=chrony.service
+      Wants=chrony.service
+    dest: /etc/systemd/system/gpsd.service.d/after-chrony.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - reload systemd
+    - restart gpsd
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Запустить gpsd (если конфиг не изменился — просто убедиться что работает)
+# ─────────────────────────────────────────────────────────────────────────────
+- name: Enable gpsd service
+  systemd:
+    name: gpsd
+    enabled: true
+    state: started
+    daemon_reload: true
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Предупреждение о перезагрузке
+# ─────────────────────────────────────────────────────────────────────────────
+- name: Warn if reboot is required
+  debug:
+    msg: >
+      ВНИМАНИЕ: config.txt был изменён — требуется перезагрузка RPi
+      для применения dtoverlay (pps-gpio, disable-bt).
+      Запусти: ansible rpi -m reboot -b
+      Или поставь dcf77_auto_reboot: true в group_vars/rpi.yml
+  when: config_txt_result.changed and not (dcf77_auto_reboot | bool)
+
+- name: Reboot if config.txt changed and auto_reboot enabled
+  reboot:
+    reboot_timeout: 180
+    msg: "Перезагрузка для применения UART и PPS overlay"
+  when: config_txt_result.changed and (dcf77_auto_reboot | bool)

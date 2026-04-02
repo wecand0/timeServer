@@ -1,0 +1,13 @@
+---
+- name: reload systemd
+  systemd:
+    daemon_reload: true
+
+- name: restart gpsd
+  systemd:
+    name: gpsd
+    state: restarted
+
+- name: reboot required
+  debug:
+    msg: "config.txt изменён — RPi нужна перезагрузка"

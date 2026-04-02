@@ -1,0 +1,43 @@
+# /etc/chrony/chrony.conf
+# Autonomous Stratum 1 NTP server — managed by Ansible
+# Источники по приоритету: PPS (best) → DCF77 (fallback) → local holdover
+# NB: интернет-серверы не нужны, все источники локальные
+
+# ── Базовые настройки ────────────────────────────────────────────────────────
+driftfile /var/lib/chrony/drift
+
+# Синхронизировать аппаратные часы RTC с системными
+rtcsync
+
+# Разрешить скачок времени до 0.5с в первые 3 шага (после cold boot)
+makestep 0.5 3
+
+# ── Источники времени ────────────────────────────────────────────────────────
+
+# GNSS NMEA через gpsd SOCK (грубая секунда, +/-100ms)
+# noselect: chrony не использует этот источник напрямую, только как метку
+# для правильной нумерации секунд PPS (lock NMEA)
+refclock SHM 0 refid NMEA precision 1e-3 poll 0 dpoll -2 \
+         offset {{ gps_nmea_offset }} delay 0.2 noselect
+
+# PPS от NEO-M8T на GPIO{{ pps_gpio_pin }} — основной источник (±10 нс)
+# lock NMEA: принимать PPS только если NMEA даёт валидную метку секунды
+# prefer: chrony использует этот источник в первую очередь
+refclock PPS /dev/pps0 refid PPS precision 1e-9 poll 0 dpoll -2 lock NMEA prefer
+
+# DCF77 через NTP SHM unit 2 — независимый fallback / детектор спуфинга GPS
+# Без 'prefer' и 'noselect': chrony выбирает его если PPS недоступен
+# delay 0.008 учитывает задержку обработки в декодере (~8ms)
+refclock SHM 2 refid DCF7 precision 1e-2 offset 0.0 delay 0.008 poll 6 dpoll 5
+
+# ── LAN клиенты ──────────────────────────────────────────────────────────────
+# Отдавать время LAN даже если все refclock временно недоступны (holdover)
+local stratum 10
+
+{% for network in chrony_allowed_networks %}
+allow {{ network }}
+{% endfor %}
+
+# ── Опциональное логирование (раскомментировать для диагностики) ─────────────
+# log tracking measurements statistics
+# logdir /var/log/chrony

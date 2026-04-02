@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="DCF77 NTP монитор синхронизации времени — состояние источников chrony, трекинг и декодер">
+<title>Монитор синхронизации времени</title>
+<style>
+:root {
+  --bg: #0d1117; --surface: #161b22; --border: #30363d;
+  --text: #e6edf3; --text2: #8b949e; --accent: #58a6ff;
+  --green: #3fb950; --yellow: #d29922; --red: #f85149;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: -apple-system, 'Segoe UI', monospace; background: var(--bg); color: var(--text); padding: 16px; }
+h1 { font-size: 1.4em; margin-bottom: 16px; color: var(--accent); }
+h2 { font-size: 0.85em; margin: 16px 0 8px; color: var(--text2); text-transform: uppercase; letter-spacing: 1px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
+table { width: 100%; border-collapse: collapse; font-size: 0.9em; }
+.table-scroll { width: 100%; overflow-x: auto; }
+th, td { white-space: nowrap; }
+th { text-align: left; color: var(--text2); font-weight: 500; padding: 4px 8px; border-bottom: 1px solid var(--border); }
+td { padding: 4px 8px; border-bottom: 1px solid var(--border); font-family: monospace; }
+.state-selected { color: var(--green); font-weight: bold; }
+.state-candidate { color: var(--green); }
+.state-unreachable { color: var(--red); }
+.state-falseticker { color: var(--red); }
+.state-not_combined { color: var(--yellow); }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 0.8em; font-weight: 600; }
+.badge-active { background: #238636; color: #fff; }
+.badge-inactive { background: #da3633; color: #fff; }
+.badge-ok { background: #238636; color: #fff; }
+.kv { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid var(--border); }
+.kv:last-child { border-bottom: none; }
+.kv-label { color: var(--text2); }
+.kv-value { font-family: monospace; text-align: right; }
+.bar-container { width: 100%; background: var(--border); border-radius: 4px; height: 8px; margin-top: 4px; }
+.bar-fill { height: 100%; border-radius: 4px; transition: width 0.5s; }
+.controls { margin: 12px 0; display: flex; gap: 8px; flex-wrap: wrap; }
+button { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 16px; cursor: pointer; font-size: 0.85em; }
+button:hover { border-color: var(--accent); color: var(--accent); }
+button.active { border-color: var(--green); color: var(--green); }
+.lang-switch { position: absolute; top: 16px; right: 16px; }
+.lang-switch button { padding: 4px 10px; font-size: 0.8em; }
+.lang-switch button.active { border-color: var(--accent); color: var(--accent); }
+.updated { color: var(--text2); font-size: 0.8em; text-align: right; margin-top: 8px; }
+.error { color: var(--red); }
+#connection-status { font-size: 0.8em; }
+@media (max-width: 760px) {
+  .grid { grid-template-columns: 1fr; }
+  .card { padding: 12px; }
+  table { font-size: 0.78em; }
+  th, td { padding: 3px 5px; }
+  .lang-switch { position: static; margin-bottom: 10px; }
+}
+</style>
+</head>
+<body>
+<main style="position:relative">
+<div class="lang-switch">
+  <button id="btn-ru" class="active" onclick="setLang('ru')">RU</button>
+  <button id="btn-en" onclick="setLang('en')">EN</button>
+</div>
+
+<h1>&#9201; <span data-i18n="title">Монитор синхронизации времени</span> <span id="connection-status"></span></h1>
+
+<div class="grid">
+  <div class="card">
+    <h2 data-i18n="sources">Источники времени</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr>
+          <th>S</th>
+          <th data-i18n="th_name">Имя</th>
+          <th>St</th>
+          <th data-i18n="th_poll">Опрос</th>
+          <th data-i18n="th_reach">Доступ</th>
+          <th data-i18n="th_last_rx">Посл.</th>
+          <th data-i18n="th_offset">Смещение</th>
+        </tr></thead>
+        <tbody id="sources-body"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 data-i18n="sourcestats">Статистика источников</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr>
+          <th data-i18n="th_name">Имя</th>
+          <th>NP</th>
+          <th>NR</th>
+          <th data-i18n="th_span">Период</th>
+          <th data-i18n="th_offset">Смещение</th>
+          <th data-i18n="th_stddev">Ст. откл.</th>
+        </tr></thead>
+        <tbody id="stats-body"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 data-i18n="tracking">Системные часы (трекинг)</h2>
+    <div id="tracking-content"></div>
+  </div>
+
+  <div class="card">
+    <h2 data-i18n="decoder">Декодер DCF77</h2>
+    <div id="decoder-content"></div>
+    <div style="margin-top:12px">
+      <span class="kv-label" data-i18n="signal_quality">Качество сигнала (1ч):</span>
+      <div class="bar-container"><div class="bar-fill" id="quality-bar" style="width:0%;background:var(--green)"></div></div>
+      <span id="quality-text" style="font-size:0.8em;color:var(--text2)"></span>
+    </div>
+  </div>
+</div>
+
+<div class="controls">
+  <button onclick="preferSource('DCF7')" data-i18n="prefer_dcf77">Предпочесть DCF77</button>
+  <button onclick="preferSource('GPS')" data-i18n="prefer_gps">Предпочесть GPS</button>
+  <button onclick="preferSource('PPS')" data-i18n="prefer_pps">Предпочесть PPS</button>
+  <button onclick="preferSource('')" data-i18n="prefer_auto">Авто (без предпочтения)</button>
+</div>
+<div class="updated" id="last-update"></div>
+</main>

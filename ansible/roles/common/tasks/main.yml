@@ -1,0 +1,26 @@
+---
+- name: Update apt cache
+  apt:
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Install runtime dependencies
+  apt:
+    name:
+      - chrony
+      - gpsd
+      - gpsd-clients     # gpsmon, cgps — для диагностики
+      - pps-tools         # ppstest, ppswatch
+      - libgpiod2         # runtime lib для dcf77_decoder
+    state: present
+
+- name: Install build dependencies
+  apt:
+    name:
+      - build-essential
+      - cmake
+      - pkg-config
+      - libgpiod-dev
+      - zlib1g-dev
+      - rsync             # нужен для модуля synchronize
+    state: present

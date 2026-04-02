@@ -1,0 +1,14 @@
+---
+- name: reload systemd
+  systemd:
+    daemon_reload: true
+
+- name: restart dcf77
+  systemd:
+    name: dcf77.service
+    state: restarted
+
+- name: restart dcf77-web
+  systemd:
+    name: dcf77-web.service
+    state: restarted

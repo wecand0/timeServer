@@ -1,0 +1,87 @@
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Бинарники — копируем из remote src (уже собранные в роли build)
+# ─────────────────────────────────────────────────────────────────────────────
+- name: Install dcf77_decoder binary
+  copy:
+    src: "{{ dcf77_remote_src }}/build/dcf77_decoder"
+    dest: /usr/local/bin/dcf77_decoder
+    owner: root
+    group: root
+    mode: "0755"
+    remote_src: true
+  notify: restart dcf77
+
+- name: Install dcf77_web binary
+  copy:
+    src: "{{ dcf77_remote_src }}/build/dcf77_web"
+    dest: /usr/local/bin/dcf77_web
+    owner: root
+    group: root
+    mode: "0755"
+    remote_src: true
+  notify: restart dcf77-web
+
+- name: Install dcf77-healthcheck script
+  copy:
+    src: "{{ dcf77_remote_src }}/scripts/dcf77-healthcheck.sh"
+    dest: /usr/local/sbin/dcf77-healthcheck.sh
+    owner: root
+    group: root
+    mode: "0755"
+    remote_src: true
+
+# ─────────────────────────────────────────────────────────────────────────────
+# systemd unit files — генерируем из шаблонов (подставляем переменные)
+# ─────────────────────────────────────────────────────────────────────────────
+- name: Install systemd unit files
+  template:
+    src: "{{ item.src }}"
+    dest: "/etc/systemd/system/{{ item.name }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - { src: dcf77.service.j2,              name: dcf77.service }
+    - { src: dcf77-web.service.j2,          name: dcf77-web.service }
+    - { src: dcf77-healthcheck.service.j2,  name: dcf77-healthcheck.service }
+    - { src: dcf77-healthcheck.timer.j2,    name: dcf77-healthcheck.timer }
+  notify: reload systemd
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Запуск сервисов
+# daemon_reload=true потому что unit файлы могли измениться
+# ─────────────────────────────────────────────────────────────────────────────
+- name: Enable and start dcf77 decoder
+  systemd:
+    name: dcf77.service
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Enable and start dcf77 web monitor
+  systemd:
+    name: dcf77-web.service
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Enable and start dcf77 healthcheck timer
+  systemd:
+    name: dcf77-healthcheck.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Пост-установка: быстрая проверка
+# ─────────────────────────────────────────────────────────────────────────────
+- name: Show dcf77 service status
+  command: systemctl --no-pager status dcf77.service
+  register: dcf77_status
+  changed_when: false
+  failed_when: false
+
+- name: Print service status
+  debug:
+    var: dcf77_status.stdout_lines

@@ -1,0 +1,9 @@
+[Unit]
+Description=DCF77 Health Check (restart if no good frames)
+After=dcf77.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/dcf77-healthcheck.sh
+User=root
+Group=root

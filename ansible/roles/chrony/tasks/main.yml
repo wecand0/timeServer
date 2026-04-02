@@ -1,0 +1,23 @@
+---
+- name: Deploy autonomous chrony configuration
+  template:
+    src: chrony.conf.j2
+    dest: /etc/chrony/chrony.conf
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+  notify: restart chrony
+
+- name: Enable and start chrony
+  systemd:
+    name: chrony
+    enabled: true
+    state: started
+    daemon_reload: true
+
+# Дать chrony время создать SHM сегменты до старта gpsd
+# (gpsd пишет в SHM 0 при конфигурации refclock SHM 0)
+- name: Pause for chrony to initialize SHM segments
+  pause:
+    seconds: 3

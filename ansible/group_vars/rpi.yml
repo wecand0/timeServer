@@ -1,0 +1,39 @@
+---
+# === DCF77 decoder ===
+dcf77_gpio_chip: /dev/gpiochip0   # Bullseye: gpiochip0 | Bookworm: gpiochip4
+dcf77_gpio_line: 17
+# RC8000 — active HIGH (нестандартный модуль, pulse=HIGH). Для стандартных (active LOW) — поменяй на 'low'
+dcf77_active_level: high
+dcf77_log_file: /var/log/dcf77/dcf77.log
+
+# === Web monitor ===
+dcf77_web_port: 8080
+dcf77_web_bind: "0.0.0.0"
+
+# === GPS / PPS (NEO-M8T Waveshare HAT) ===
+gps_uart_device: /dev/ttyAMA0    # PL011 UART (после disable-bt)
+gps_baud_rate: 115200
+pps_gpio_pin: 18                 # GPIO18 = physical pin 12
+
+# NMEA refclock offset (калибруется позже через chronyc sources -v)
+# Если chrony показывает NMEA offset ~+0.1..0.3s — увеличь это значение
+gps_nmea_offset: "0.0"
+# Задержка кабеля антенны в наносекундах (рассчитывается по configGnss.md)
+gps_cable_delay_ns: "0"
+
+# === Chrony ===
+# Сети, которым разрешено синхронизироваться с этим сервером
+chrony_allowed_networks:
+  - 192.168.0.0/16
+  - 10.0.0.0/8
+  - 172.16.0.0/12
+
+# === Сборка ===
+# Путь к исходникам проекта на controller-машине (относительно playbook_dir)
+dcf77_src_dir: "{{ playbook_dir }}/.."
+# Куда копировать исходники на RPi
+dcf77_remote_src: /opt/timeServer
+
+# === Поведение деплоя ===
+# true = автоматически перезагрузить RPi если config.txt был изменён
+dcf77_auto_reboot: false

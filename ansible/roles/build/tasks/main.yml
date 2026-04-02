@@ -1,0 +1,54 @@
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Синхронизация исходников на RPi (rsync, исключаем артефакты сборки)
+# ─────────────────────────────────────────────────────────────────────────────
+- name: Create destination directory (owned by ansible_user for rsync)
+  file:
+    path: "{{ dcf77_remote_src }}"
+    state: directory
+    mode: "0755"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+  become: true
+
+- name: Sync project source to RPi
+  synchronize:
+    src: "{{ dcf77_src_dir }}/"
+    dest: "{{ dcf77_remote_src }}/"
+    rsync_opts:
+      - "--exclude=cmake-build-*"   # CLion build dirs
+      - "--exclude=build/"           # cmake build dir
+      - "--exclude=.git/"
+      - "--exclude=presentation/"   # SVG/PNG диаграммы — не нужны на RPi
+      - "--exclude=*.o"
+      - "--exclude=*.a"
+    delete: false
+    checksum: true
+  register: sync_result
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Сборка (cmake + make)
+# cmake инкрементально пересобирает только изменившиеся файлы
+# ─────────────────────────────────────────────────────────────────────────────
+- name: Configure CMake (Release build)
+  command: cmake -B build -DCMAKE_BUILD_TYPE=Release -S .
+  args:
+    chdir: "{{ dcf77_remote_src }}"
+  register: cmake_configure
+  changed_when: "'Configuring done' in cmake_configure.stdout or cmake_configure.rc != 0"
+
+- name: Build dcf77_decoder and dcf77_web
+  shell: cmake --build build --parallel $(nproc) 2>&1
+  args:
+    chdir: "{{ dcf77_remote_src }}"
+  register: build_result
+  changed_when: "'Building CXX' in build_result.stdout or 'Linking CXX' in build_result.stdout"
+
+- name: Verify binaries were produced
+  stat:
+    path: "{{ dcf77_remote_src }}/build/{{ item }}"
+  register: binary_stat
+  failed_when: not binary_stat.stat.exists
+  loop:
+    - dcf77_decoder
+    - dcf77_web
