@@ -190,6 +190,7 @@ static BCDResult bcd_decode(const std::vector<int> &bits, const int *positions, 
 struct DecodedTime {
     int year, month, day, hour, minute;
     int tz_offset_hours;  // 1 = CET, 2 = CEST
+    bool leap_pending;    // bit A2 (bit 19) set — leap second at end of this hour
 };
 
 static bool validate_calendar_and_weekday(int year, int month, int day, int weekday) {
@@ -298,6 +299,8 @@ static std::optional<DecodedTime> decode_frame(const std::vector<int> &bits) {
 
     if (leap_second_frame)
         spdlog::info("Leap-second minute detected");
+    else if (bits[19] == 1)
+        spdlog::info("Leap second announced (A2 bit set)");
 
     return DecodedTime{
         .year = year.value,
@@ -306,6 +309,7 @@ static std::optional<DecodedTime> decode_frame(const std::vector<int> &bits) {
         .hour = hour.value,
         .minute = minute.value,
         .tz_offset_hours = cest ? 2 : 1,
+        .leap_pending = (bits[19] == 1),
     };
 }
 
@@ -411,7 +415,7 @@ public:
     // edge_realtime_ns: kernel CLOCK_REALTIME timestamp of the sync edge (nanoseconds).
     // Using the kernel timestamp eliminates userspace scheduling jitter (~1-50ms)
     // that clock_gettime() would introduce, reducing SHM StdDev from ~40ms to <5ms.
-    void write(const time_t clock_sec, const int64_t edge_realtime_ns) {
+    void write(const time_t clock_sec, const int64_t edge_realtime_ns, const bool leap_pending = false) {
         if (!shm_)
             return;
 
@@ -427,7 +431,7 @@ public:
         shm_->clockTimeStampUSec = 0;
         shm_->receiveTimeStampSec = recv_sec;
         shm_->receiveTimeStampUSec = recv_usec;
-        shm_->leap = 0;
+        shm_->leap = leap_pending ? 1 : 0;
         shm_->precision = -1;
         shm_->nsamples = 0;
 
@@ -660,7 +664,7 @@ private:
 
         spdlog::info("OK DCF77 UTC: {} (consecutive: {})", buf, consecutive_ok_);
 
-        shm_.write(utc, edge_realtime_ns);
+        shm_.write(utc, edge_realtime_ns, result->leap_pending);
 
         if (!system_set_ && consecutive_ok_ >= MIN_CONSECUTIVE_FOR_SET) {
             set_system_time(utc);

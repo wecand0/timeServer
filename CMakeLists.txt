@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.19...3.31 FATAL_ERROR)
+cmake_minimum_required(VERSION 3.19)
 
 # ── Version ───────────────────────────────────────────────────────────────────
 # Primary source: git tag matching v<major>.<minor>.<patch>
@@ -57,7 +57,7 @@ project(timeServer
 )
 
 # ── Author (customisable: cmake -DTIMESERVER_AUTHOR="Name <email>" ..) ────────
-set(TIMESERVER_AUTHOR "" CACHE STRING "Author string shown in --version output")
+set(TIMESERVER_AUTHOR "https://github.com/wecand0" CACHE STRING "Author string shown in --version output")
 
 # ── Project ───────────────────────────────────────────────────────────────────  (continued)
 # Generate version header from template — available to all targets as
